@@ -1,0 +1,27 @@
+[package]
+protocol = [1, 1]
+version = "1.5.2"
+name = { en = "Btw side questions", zh = "旁问 /btw" }
+summary = { en = "Ask a side question about the current session: a temporary fork answers with web search and reading; answers live in a right-sidebar card with a zoom view", zh = "旁问当前会话：临时分叉去答，答完清理；答案留在右栏卡片，可放大看" }
+author = "miyu"
+upstream = "https://github.com/G-549/miyu-btw-side"
+license = "AGPL-3.0-or-later"
+icon = "messages-square"
+
+[command]
+name = "btw-side"
+program = "miyu-btw"
+about = { en = "Btw side question extension", zh = "旁问扩展" }
+
+[process]
+args = ["serve"]
+start = "always"
+capabilities = ["commands", "sessions.drive", "events.read"]
+
+[[slash]]
+name = "btw"
+argument = { en = "<question>", zh = "<问题>" }
+summary = { en = "Ask a side question: a temporary fork answers with search and reading, then is cleaned up", zh = "旁问一句：临时分叉去答，先搜再看，答完清理" }
+
+[web]
+dir = "web"

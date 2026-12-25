@@ -1,0 +1,71 @@
+{
+  "name": {
+    "zh": "旁问 /btw 卡片",
+    "en": "/btw card"
+  },
+  "summary": {
+    "zh": "右侧边栏的旁问卡片：和「文件修改」一样的折叠行与放大看",
+    "en": "The /btw card in the right sidebar: same fold row and zoom view as File changes"
+  },
+  "kind": "optional",
+  "inject": [
+    "slots",
+    "core",
+    "chat~",
+    "side~",
+    "storage",
+    "host~",
+    "composer~"
+  ],
+  "styles": [
+    "style.css"
+  ],
+  "text": {
+    "zh": {
+      "title": "旁问 /btw",
+      "count": "{n} 条",
+      "done": "{n} 答完",
+      "collapse": "收起",
+      "empty": "还没有旁问过。在会话里输入 /btw <问题> 问一句。",
+      "copy": "复制答案",
+      "copied": "已复制",
+      "now": "正在答……",
+      "failed": "没答出来（超时或出错）",
+      "when": "当时",
+      "at": "时间",
+      "pos": "原位",
+      "prev": "上一条",
+      "next": "下一条",
+      "back": "返回",
+      "rest": "其余 {n} 条",
+      "search": "搜索旁问",
+      "no_match": "没有匹配的",
+      "expand": "展开",
+      "steps": "步骤 {n} 步",
+      "working": "正在答……"
+    },
+    "en": {
+      "title": "/btw",
+      "count": "{n}",
+      "done": "{n} answered",
+      "collapse": "Collapse",
+      "empty": "No side questions yet. Type /btw <question> in a session.",
+      "copy": "Copy answer",
+      "copied": "Copied",
+      "now": "Answering...",
+      "failed": "No answer (timeout or error)",
+      "when": "At the time",
+      "at": "Time",
+      "pos": "Position",
+      "prev": "Previous",
+      "next": "Next",
+      "back": "Back",
+      "rest": "{n} more",
+      "search": "Search side questions",
+      "no_match": "No matches",
+      "expand": "Expand",
+      "steps": "{n} steps",
+      "working": "Answering..."
+    }
+  }
+}

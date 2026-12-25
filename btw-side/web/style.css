@@ -1,0 +1,99 @@
+/* btw-side 的侧栏卡片与放大看（照仪表盘「文件修改」那一张的样式） */
+
+.btw-card-body { display: flex; flex-direction: column; min-height: 0; max-height: 210px; overflow-y: auto; scrollbar-width: thin; }
+
+/* 就地展开的一条：问题行下面向下延展答案；卡片高度有限，自己滚 */
+.btw-item { display: flex; flex-direction: column; flex: none; }
+.btw-item-body { display: flex; flex-direction: column; align-items: flex-start; flex: none; gap: calc(4px * var(--space)); padding: 0 calc(12px * var(--space)) calc(2px * var(--space)) calc(34px * var(--space)); }
+.btw-item-a { white-space: pre-wrap; line-height: 1.6; font-size: calc(12.5px * var(--text-scale)); color: var(--text-soft); max-height: 180px; overflow-y: auto; }
+.btw-item-body .btw-steps { max-height: 90px; overflow-y: auto; }
+.btw-item-a.is-failed { color: var(--t-warn); }
+.btw-item-a.is-doing { color: var(--accent); }
+.btw-item-meta { color: var(--text-faint); font-size: calc(11.5px * var(--text-scale)); }
+
+/* 分叉的步骤链：正在答时能看见它调了哪些工具、读没读完，答完留着 */
+.btw-steps { display: flex; flex-direction: column; gap: calc(2px * var(--space)); align-self: stretch; }
+.btw-steps-head { color: var(--text-faint); font-size: calc(11px * var(--text-scale)); }
+.btw-step { display: flex; align-items: center; gap: calc(6px * var(--space)); min-height: 20px; color: var(--text-soft); font-size: calc(11.5px * var(--text-scale)); }
+.btw-step-mark { display: inline-grid; flex: none; place-items: center; width: 12px; }
+.btw-step-mark .icon { width: 11px; height: 11px; }
+.btw-step.is-ok .btw-step-mark { color: var(--online); }
+.btw-step.is-error .btw-step-mark { color: var(--danger); }
+.btw-step.is-running .btw-step-mark { color: var(--accent); }
+.btw-step-tool { flex: none; font-family: var(--font-mono); color: var(--text-soft); }
+.btw-step-detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); }
+.btw-step-dur { flex: none; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+
+.btw-row {
+  position: relative; display: flex; align-items: center; gap: calc(8px * var(--space));
+  width: 100%; height: 30px; box-sizing: border-box; padding: 0 calc(10px * var(--space)) 0 calc(12px * var(--space));
+  border: 0; background: none; color: inherit; font: inherit; font-size: calc(13px * var(--text-scale)); text-align: left; cursor: pointer;
+  flex: none;
+}
+.btw-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.btw-row:focus { outline: none; }
+.btw-row:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.btw-kind { display: inline-grid; flex: none; place-items: center; width: 14px; color: var(--text-soft); }
+.btw-kind .icon { width: 14px; height: 14px; }
+.btw-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btw-at { flex: none; color: var(--text-faint); font-size: calc(11.5px * var(--text-scale)); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.btw-state { display: inline-grid; flex: none; place-items: center; width: 13px; }
+.btw-state .icon { width: 12px; height: 12px; }
+.btw-state.is-done { color: var(--online); }
+.btw-state.is-failed { color: var(--danger); }
+.btw-state.is-doing { color: var(--accent); }
+.btw-spin { display: block; width: 8px; height: 8px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent); animation: tl-spin calc(0.9s * var(--motion-scale)) linear infinite; }
+
+.btw-fold-row { display: flex; align-items: center; gap: calc(6px * var(--space)); width: 100%; height: 28px; flex: none; box-sizing: border-box; padding: 0 calc(10px * var(--space)) 0 calc(12px * var(--space)); border: 0; background: none; color: var(--text-faint); font: inherit; font-size: calc(12px * var(--text-scale)); text-align: left; cursor: pointer; }
+.btw-fold-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.btw-fold-count { font-size: calc(12px * var(--text-scale)); font-variant-numeric: tabular-nums; }
+.btw-count { color: var(--text-faint); font-size: calc(12px * var(--text-scale)); white-space: nowrap; }
+.btw-big-title { font-size: calc(13.5px * var(--text-scale)); font-weight: 600; }
+.btw-fold-icon { display: inline-grid; place-items: center; }
+.btw-fold-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.btw-fold-count { font-size: calc(12px * var(--text-scale)); font-variant-numeric: tabular-nums; }
+.btw-count { color: var(--text-faint); font-size: calc(12px * var(--text-scale)); white-space: nowrap; }
+.btw-big-title { font-size: calc(13.5px * var(--text-scale)); font-weight: 600; }
+.btw-fold-icon .icon { width: 12px; height: 12px; }
+.btw-empty, .btw-none { margin: 0; padding: calc(10px * var(--space)) calc(12px * var(--space)); color: var(--text-faint); font-size: calc(12.5px * var(--text-scale)); }
+
+/* 放大看：左边一列、右边详情 */
+.btw-big { display: flex; height: 100%; min-height: 0; color: var(--text); font-family: var(--font-ui); }
+.btw-big-side { display: flex; flex: none; flex-direction: column; width: 280px; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.btw-big-list { flex: 1; min-height: 0; overflow-y: auto; padding: calc(6px * var(--space)) 0; scrollbar-width: thin; }
+.btw-search-wrap { position: relative; flex: none; display: flex; align-items: center; margin: calc(8px * var(--space)) calc(10px * var(--space)) calc(4px * var(--space)); }
+.btw-search-ic { position: absolute; left: 8px; width: 13px; height: 13px; color: var(--text-faint); pointer-events: none; }
+.btw-search { width: 100%; height: 28px; box-sizing: border-box; padding: 0 8px 0 26px; border: 1px solid var(--line); border-radius: var(--r-8); background: var(--surface); color: var(--text); font: inherit; font-size: calc(12.5px * var(--text-scale)); outline: none; }
+.btw-search:focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.btw-nav:disabled { opacity: 0.35; cursor: default; }
+.btw-big-list .btw-row.is-picked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.btw-big-pane { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; }
+.btw-back { width: 32px; height: 32px; }
+.btw-back .icon { width: 16px; height: 16px; }
+
+.btw-pane-body { display: flex; flex-direction: column; gap: calc(10px * var(--space)); padding: calc(14px * var(--space)) calc(16px * var(--space)); }
+.btw-pane-q { font-size: calc(14px * var(--text-scale)); font-weight: 600; }
+.btw-pane-meta { display: flex; flex-wrap: wrap; gap: calc(10px * var(--space)); color: var(--text-faint); font-size: calc(12px * var(--text-scale)); margin-top: calc(4px * var(--space)); }
+.btw-pane-ctx { margin-top: calc(4px * var(--space)); color: var(--text-soft); font-size: calc(12.5px * var(--text-scale)); }
+.btw-pane-a { white-space: pre-wrap; line-height: 1.65; font-size: calc(13.5px * var(--text-scale)); }
+.btw-pane-a.is-failed { color: var(--t-warn); }
+.btw-pane-a.is-doing { color: var(--accent); }
+.btw-pane-acts { display: flex; gap: calc(8px * var(--space)); }
+.btw-copy { display: inline-flex; align-items: center; gap: calc(6px * var(--space)); padding: calc(4px * var(--space)) calc(10px * var(--space)); border: 1px solid var(--line); border-radius: var(--r-8); background: var(--surface-2); color: var(--text); font: inherit; font-size: calc(12.5px * var(--text-scale)); cursor: pointer; }
+.btw-copy:hover { background: var(--surface-3); }
+.btw-copy .icon { width: 14px; height: 14px; }
+
+.btw-at.is-working { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); }
+.btw-at.is-working .btw-spin { width: 7px; height: 7px; border-width: 1.5px; }
+
+.btw-step.is-think .btw-step-tool { color: var(--text-faint); font-family: var(--font-ui); }
+.btw-step.is-think .btw-step-detail { font-style: italic; }
+
+/* 一步可以点开：展开了露全文 */
+.btw-step-wrap { display: flex; flex-direction: column; }
+.btw-step { position: relative; display: flex; align-items: center; gap: calc(6px * var(--space)); min-height: 20px; width: 100%; box-sizing: border-box; padding: 0; border: 0; background: none; color: var(--text-soft); font: inherit; font-size: calc(11.5px * var(--text-scale)); text-align: left; cursor: default; }
+.btw-step.is-foldable { cursor: pointer; }
+.btw-step.is-foldable:hover { color: var(--text); }
+.btw-step-chev { display: inline-grid; flex: none; place-items: center; color: var(--text-faint); }
+.btw-step-chev .icon { width: 10px; height: 10px; }
+.btw-step-full { max-height: 120px; overflow-y: auto; margin: calc(2px * var(--space)) 0 calc(4px * var(--space)) calc(18px * var(--space)); padding: calc(6px * var(--space)) calc(8px * var(--space)); border-radius: var(--r-6); background: color-mix(in srgb, var(--surface-2) 70%, transparent); color: var(--text-soft); font: calc(11px * var(--text-scale))/1.55 var(--font-mono); white-space: pre-wrap; word-break: break-word; }

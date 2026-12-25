@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""btw-side：/btw <问题> —— 分叉当前会话去答一个旁问，答完记下答案并清理分叉。
+
+- 记录：问题、答案、时间、分叉前的原会话序号（seq）、当时的上下文那句话。
+- 分叉：答完就删进回收处（保留 7 天可恢复），不占会话列表、不再吃上下文。
+- 展示：交给网页包 btw-side 的侧栏卡片（web/），本程序只负责存数据和回答：
+  - method `list`（package.call）：返回某个会话的旁问条目
+  - package.emit `changed`：条目变了通知网页
+"""
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+
+PKG = "btw-side"
+VERSION = "1.5.2"
+STATE_FILE = os.path.join(os.environ.get("MIYU_STATE_DIR") or os.getcwd(), "btw.json")
+
+WAIT_SECONDS = 300
+
+
+class Rpc:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.waiters = {}
+        self.n = 0
+        self.prefix = uuid.uuid4().hex[:6] + "-"
+
+    def send(self, obj):
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        with self.lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+    def call(self, method, params=None, timeout=90):
+        with self.lock:
+            self.n += 1
+            mid = self.prefix + str(self.n)
+        ev = threading.Event()
+        box = {}
+        self.waiters[mid] = (ev, box)
+        self.send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}})
+        if not ev.wait(timeout):
+            self.waiters.pop(mid, None)
+            raise RuntimeError("timeout: " + method)
+        if "error" in box:
+            e = box["error"]
+            raise RuntimeError("%s: %s %s" % (e.get("data", {}).get("reason", "error"),
+                                             e.get("message", ""),
+                                             json.dumps(e.get("data", {}), ensure_ascii=False)))
+        return box.get("result")
+
+    def resolve(self, d):
+        mid = d.get("id")
+        if mid is None:
+            return
+        w = self.waiters.get(mid)
+        if w:
+            w[1].update(d)
+            w[0].set()
+
+
+RPC = Rpc()
+RUNS = {}        # 分叉会话编号 -> threading.Event（它的一轮结束了）
+RUNS_LOCK = threading.Lock()
+RESULTS = {}     # 原会话编号 -> [条目]，新的在前，按分叉编号去重
+RES_LOCK = threading.Lock()
+
+
+def log(msg):
+    print("[btw-side] " + msg, file=sys.stderr, flush=True)
+
+
+def one_line(text, limit):
+    return " ".join(str(text or "").split())[:limit]
+
+
+def normalize(it):
+    """旧版本的条目补齐字段：没有 state 的按有没有答案算；卡在 doing 的算中断。"""
+    if not isinstance(it, dict):
+        return None
+    if not it.get("state"):
+        it["state"] = "done" if (it.get("a") or "").strip() else "failed"
+    if it["state"] == "doing":
+        it["state"] = "failed"
+    if "a" not in it:
+        it["a"] = ""
+    if "q" not in it:
+        it["q"] = ""
+    return it
+
+
+def load_results():
+    try:
+        with open(STATE_FILE) as f:
+            data = json.load(f)
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    for sess, lst in data.items():
+        if not isinstance(lst, list):
+            continue
+        seen, out = set(), []
+        for raw in lst:
+            it = normalize(raw)
+            if not it:
+                continue
+            fk = it.get("fork") or ""
+            if fk and fk in seen:
+                continue
+            seen.add(fk)
+            out.append(it)
+        RESULTS[sess] = out
+
+
+def save_results():
+    try:
+        tmp = STATE_FILE + ".tmp"
+        with RES_LOCK:
+            data = json.dumps(RESULTS, ensure_ascii=False)
+        with open(tmp, "w") as f:
+            f.write(data)
+        os.replace(tmp, STATE_FILE)
+    except Exception:
+        pass
+
+
+def emit(sid):
+    """告诉网页面的卡片：这个会话的旁问变了。"""
+    try:
+        RPC.call("package.emit", {"event": "changed", "data": {"session": sid}}, timeout=10)
+    except Exception as e:
+        log("emit failed: %s" % e)
+
+
+def upsert(session, item):
+    """按 fork 编号去重：已有就替换，没有就插到最前。"""
+    with RES_LOCK:
+        lst = RESULTS.setdefault(session, [])
+        for i, old in enumerate(lst):
+            if old.get("fork") == item.get("fork"):
+                lst[i] = item
+                return
+        lst.insert(0, item)
+        del lst[50:]
+
+
+SIDE_PROMPT = (
+    "<btw_side>\n"
+    "This session is a /btw side fork: the user asked one side question about the conversation above. "
+    "Answer only that question, in the same language the user used, and nothing else — do not continue the old task, "
+    "do not ask follow-up questions, do not write files, do not change anything.\n"
+    "How to answer: first decide what you still need to look up. If it concerns the outside world or anything newer "
+    "than your knowledge, call web_search, then web_fetch the most promising pages and read the relevant part; "
+    "think over what you read; then write the answer, short, citing the addresses you actually read. "
+    "If the answer is already in this conversation, answer from it without searching. "
+    "If you cannot find a reliable answer, say so instead of guessing.\n"
+    "</btw_side>\n\n"
+    "Question: "
+)
+
+
+def capture_context(sid, base):
+    """分叉那一刻之前最后一句用户的话，留作「当时的情景」。"""
+    try:
+        res = RPC.call("session.prompts", {"session": sid})
+    except Exception:
+        return ""
+    best = None
+    for p in (res or {}).get("prompts", []):
+        if (p.get("seq") or 0) <= base:
+            best = p
+    return one_line((best or {}).get("text", ""), 120) if best else ""
+
+
+def collect_answer(sid, base_seq):
+    res = RPC.call("view.page", {"session": sid, "turns": 4})
+    events = (res or {}).get("events", [])
+    texts = []
+    for ev in events:
+        if (ev.get("seq") or 0) <= base_seq:
+            continue
+        if ev.get("kind") == "message.assistant":
+            t = " ".join(b.get("text", "") for b in (ev.get("body") or {}).get("blocks", [])
+                         if b.get("type") == "text").strip()
+            if t:
+                texts.append(t)
+    return texts[-1] if texts else None
+
+
+def do_btw(sid, question, mid):
+    fid = ""
+    base = 0
+    try:
+        fork = RPC.call("session.fork", {"session": sid})
+        fid = (fork or {}).get("session") or ""
+        if not fid:
+            raise RuntimeError("fork failed")
+        base = (fork or {}).get("upto") or 0
+        ctx = capture_context(sid, base)
+        item = {"fork": fid, "q": question, "a": "", "state": "doing",
+                "at": time.strftime("%m-%d %H:%M"), "seq": base, "ctx": ctx}
+        upsert(sid, item)
+        save_results()
+        emit(sid)
+        RPC.send({"jsonrpc": "2.0", "id": mid,
+                  "result": {"said": "在后台问 %s……" % fid[:8]}})
+        sub = RPC.call("subscribe", {"stream": "events", "session": fid})
+        upto = (sub or {}).get("upto") or base
+        done = threading.Event()
+        with RUNS_LOCK:
+            RUNS[fid] = {"done": done, "sid": sid, "item": item, "last_emit": 0.0, "after": upto}
+        sent = RPC.call("session.send", {"session": fid, "text": SIDE_PROMPT + question})
+        # 只算问出去以后的事件：分叉带进来的父会话历史和这一句之前的都不算
+        seqs = (sent or {}).get("events") or []
+        if seqs:
+            with RUNS_LOCK:
+                RUNS[fid]["after"] = max(RUNS[fid].get("after") or 0, max(seqs))
+        finished = done.wait(WAIT_SECONDS)
+        with RUNS_LOCK:
+            run = RUNS.pop(fid, None) or {}
+        if run.get("item"):
+            cur = run["item"]
+            item = dict(item)
+            steps_clean = []
+            for st in (cur.get("steps") or []):
+                st2 = {k: v for k, v in st.items() if not k.startswith("_")}
+                if st2.get("state") == "running":
+                    st2["state"] = "ok"
+                steps_clean.append(st2)
+            item["steps"] = steps_clean
+        try:
+            RPC.call("unsubscribe", {"stream": "events", "session": fid})
+        except Exception:
+            pass
+        ans = collect_answer(fid, upto) if finished else None
+        steps = item.get("steps") or []
+        if ans:
+            item = {"fork": fid, "q": question, "a": ans, "state": "done",
+                    "at": item["at"], "seq": base, "ctx": ctx, "steps": steps}
+        else:
+            item = {"fork": fid, "q": question, "a": "", "state": "failed",
+                    "at": item["at"], "seq": base, "ctx": ctx, "steps": steps}
+        upsert(sid, item)
+        save_results()
+        # 答完（或放弃）就把分叉清理掉：进了回收处，7 天内可恢复
+        try:
+            RPC.call("session.delete", {"session": fid})
+        except Exception as e:
+            log("delete fork failed: %s" % e)
+        emit(sid)
+    except Exception as e:
+        log("do_btw failed: %s" % e)
+        try:
+            RPC.send({"jsonrpc": "2.0", "id": mid, "result": {"said": "分叉失败：" + str(e)}})
+        except Exception:
+            pass
+        if fid:
+            try:
+                RPC.call("session.delete", {"session": fid})
+            except Exception:
+                pass
+            try:
+                with RES_LOCK:
+                    for i, old in enumerate(RESULTS.get(sid, [])):
+                        if old.get("fork") == fid:
+                            o = dict(old)
+                            o["state"] = "failed"
+                            RESULTS[sid][i] = o
+                save_results()
+                emit(sid)
+            except Exception:
+                pass
+
+
+def brief_tool(name, args):
+    """一步工具叫什么：工具名 + 参数里最有信息量的一点。"""
+    try:
+        a = json.loads(args) if isinstance(args, str) and args.strip() else (args or {})
+    except Exception:
+        a = {}
+    detail = ""
+    if isinstance(a, dict):
+        for k in ("query", "url", "command", "file_path", "path", "pattern"):
+            v = a.get(k)
+            if isinstance(v, str) and v.strip():
+                detail = v.strip()
+                break
+    return name, one_line(detail, 80)
+
+
+def push_steps(run, item, changed):
+    if not changed:
+        return
+    with RES_LOCK:
+        lst = RESULTS.get(run.get("sid") or "", [])
+        for i, old in enumerate(lst):
+            if old.get("fork") == item.get("fork"):
+                lst[i] = dict(item)
+                break
+    save_results()
+    now = time.time()
+    if now - (run.get("last_emit") or 0) >= 0.6:
+        run["last_emit"] = now
+        emit(run.get("sid") or "")
+
+
+def on_delta(run, body):
+    """流式增量（瞬时事件，没有 seq）：思考块记成步骤链里的「思考」一步，边想边更。"""
+    item = run.get("item") or {}
+    steps = item.setdefault("steps", [])
+    seen = body.get("seen")
+    idx = body.get("index")
+    key = "%s-%s" % (seen, idx)
+    thinking = run.setdefault("thinking", {})
+    changed = False
+    if body.get("start") == "reasoning":
+        if key in thinking:
+            return
+        st = {"id": "think-" + key, "tool": "思考", "detail": "", "state": "running", "text": ""}
+        thinking[key] = st
+        steps.append(st)
+        changed = True
+        run["think_seen"] = seen
+    elif body.get("text") is not None and key in thinking:
+        st = thinking[key]
+        acc = st.get("text", "") + str(body.get("text") or "")
+        st["text"] = acc[-4000:]
+        tail = one_line(st["text"][-120:], 80)
+        if tail != st.get("detail"):
+            st["detail"] = tail
+            changed = True
+    elif body.get("end") and key in thinking:
+        st = thinking.pop(key)
+        st["state"] = "ok"
+        changed = True
+    if changed:
+        push_steps(run, item, True)
+
+
+def on_run_event(run, ev):
+    """分叉里的一步：模型说要调工具、工具结果回来了，记进步骤链并推给页面。"""
+    kind = ev.get("kind")
+    if kind == "model.delta":
+        try:
+            on_delta(run, ev.get("body") or {})
+        except Exception as e:
+            log("on_delta failed: %s" % e)
+        return
+    seq = ev.get("seq") or 0
+    if seq <= (run.get("after") or 0):
+        return   # 分叉时带上来的父会话历史，不算这一步
+    item = run.get("item") or {}
+    steps = item.setdefault("steps", [])
+    changed = False
+    if kind == "message.assistant":
+        # 思考全文：这个 assistant 块的 reasoning，优先补到同轮最近一条思考步里
+        think = "\n\n".join(str(b.get("text") or "").strip()
+                           for b in (ev.get("body") or {}).get("blocks", [])
+                           if b.get("type") == "reasoning").strip()
+        if think:
+            target = None
+            for x in reversed(steps):
+                if x.get("tool") == "思考":
+                    target = x
+                    break
+            if target is not None and len(think) > len(target.get("text") or ""):
+                target["text"] = think[:20000]
+                target["detail"] = one_line(think[-120:], 80)
+                changed = True
+            elif target is None:
+                steps.append({"id": "think-msg-%s" % ev.get("seq", ""), "tool": "思考",
+                              "detail": one_line(think[-120:], 80), "state": "ok",
+                              "text": think[:20000]})
+                changed = True
+        for b in (ev.get("body") or {}).get("blocks", []):
+            if b.get("type") != "tool_call":
+                continue
+            name, detail = brief_tool(b.get("name") or "", b.get("args") or "")
+            cid = b.get("call_id") or ""
+            if any(x.get("id") == cid for x in steps):
+                continue
+            raw_args = b.get("args") or ""
+            if not isinstance(raw_args, str):
+                raw_args = json.dumps(raw_args, ensure_ascii=False)
+            steps.append({"id": cid, "tool": name, "detail": detail, "state": "running",
+                          "args": raw_args[:2000]})
+            changed = True
+    elif kind == "tool.result":
+        cid = (ev.get("body") or {}).get("call_id") or ""
+        st = (ev.get("body") or {}).get("status") or "ok"
+        blocks = (ev.get("body") or {}).get("blocks") or []
+        out = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict)).strip()
+        for x in steps:
+            if x.get("id") == cid and x.get("state") == "running":
+                x["state"] = "ok" if st == "ok" else "error"
+                dur = (ev.get("body") or {}).get("duration_ms")
+                if isinstance(dur, (int, float)) and dur >= 0:
+                    x["dur_ms"] = int(dur)
+                if out:
+                    x["result"] = out[:4000]
+                changed = True
+                break
+    push_steps(run, item, changed)
+
+
+def on_push(params):
+    sid = params.get("session")
+    ev = params.get("event") or {}
+    with RUNS_LOCK:
+        run = RUNS.get(sid)
+    if not run:
+        return
+    try:
+        on_run_event(run, ev)
+    except Exception as e:
+        log("on_run_event failed: %s" % e)
+    if ev.get("kind") == "turn.ended":
+        run["done"].set()
+
+
+def handle_command(msg):
+    params = msg.get("params") or {}
+    question = (params.get("argument") or "").strip()
+    sid = params.get("session") or ""
+    mid = msg.get("id")
+    if not question:
+        RPC.send({"jsonrpc": "2.0", "id": mid, "result": {"said": "用法：/btw <问题>"}})
+        return
+    if not sid:
+        RPC.send({"jsonrpc": "2.0", "id": mid, "result": {"said": "没有会话。"}})
+        return
+    threading.Thread(target=do_btw, args=(sid, question, mid), daemon=True).start()
+
+
+def list_items(sid):
+    with RES_LOCK:
+        items = [dict(x) for x in (RESULTS.get(sid) or [])]
+    return items
+
+
+def on_method_call(msg):
+    params = msg.get("params") or {}
+    name = params.get("method")
+    args = params.get("params") or {}
+    if not isinstance(args, dict):
+        args = {}
+    result = {}
+    try:
+        if name == "list":
+            result = {"items": list_items(args.get("session") or "")}
+    except Exception as e:
+        log("method.call failed: %s" % e)
+    RPC.send({"jsonrpc": "2.0", "id": msg.get("id"), "result": result})
+
+
+def reader_loop():
+    """单独一条线程读 stdin：Python 的文本缓冲会把后续行吞在缓冲里。"""
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if "method" not in d:
+            RPC.resolve(d)
+            continue
+        method = d.get("method")
+        if method == "command.call":
+            handle_command(d)
+        elif method == "event":
+            # 另开线程：on_push 里要 RPC.call（emit 等），在读取线程里等会死锁
+            threading.Thread(target=on_push, args=(d.get("params") or {},), daemon=True).start()
+        elif method == "method.call":
+            threading.Thread(target=on_method_call, args=(d,), daemon=True).start()
+        elif method == "extension.config":
+            continue
+        elif d.get("id") is not None:
+            RPC.send({"jsonrpc": "2.0", "id": d.get("id"),
+                      "error": {"code": -32601, "message": "unknown method"}})
+
+
+def main():
+    RPC.send({"jsonrpc": "2.0", "id": "h1", "method": "hello",
+              "params": {"protocol": [1, 1], "head": {"kind": PKG, "version": VERSION}}})
+    line = sys.stdin.readline()
+    if not line:
+        return
+    d = json.loads(line)
+    if d.get("id") != "h1" or "error" in d:
+        sys.exit(1)
+    load_results()
+    RPC.send({"jsonrpc": "2.0", "id": RPC.prefix + "provide", "method": "provide", "params": {"tools": []}})
+    RPC.send({"jsonrpc": "2.0", "id": RPC.prefix + "methods",
+              "method": "package.methods", "params": {"methods": [{"name": "list"}]}})
+    t = threading.Thread(target=reader_loop, daemon=True)
+    t.start()
+    t.join()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["serve"]:
+        main()
+    else:
+        print("started by the Miyu core", file=sys.stderr)
+        sys.exit(2)
